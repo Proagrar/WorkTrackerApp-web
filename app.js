@@ -2,7 +2,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
 // Bump alongside sw.js's CACHE constant on every push to GitHub.
-const APP_VERSION = 'v4.140';
+const APP_VERSION = 'v4.163';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 document.getElementById('appVersion').textContent = APP_VERSION;
@@ -175,11 +175,13 @@ const tabBarEl        = document.querySelector('.tab-bar');
 const tabEvidenca     = document.getElementById('tabEvidenca');
 const tabNalogi       = document.getElementById('tabNalogi');
 const tabPlaniranje   = document.getElementById('tabPlaniranje');
+const tabKartica      = document.getElementById('tabKartica');
 const tabGnojilni     = document.getElementById('tabGnojilni');
 const tabSledenje     = document.getElementById('tabSledenje');
 const panelEvidenca   = document.getElementById('panelEvidenca');
 const panelNalogi     = document.getElementById('panelNalogi');
 const panelPlaniranje = document.getElementById('panelPlaniranje');
+const panelKartica    = document.getElementById('panelKartica');
 const panelGnojilni   = document.getElementById('panelGnojilni');
 const panelSledenje   = document.getElementById('panelSledenje');
 const workOrdersList = document.getElementById('workOrdersList');
@@ -5816,6 +5818,10 @@ function openAddCustomerModal(context, prefillNaziv = '') {
   document.body.style.overflow = 'hidden';
   newCustomerNazivInput.focus();
 }
+// Reached from Kartica kmeta too (kartica-kmeta.js), same bridge as
+// window.openEditCustomerModal — its "+ Dodaj stranko" button opens this
+// exact modal with context 'kartica' instead of a second add-customer form.
+window.openAddCustomerModal = openAddCustomerModal;
 
 function closeAddCustomerModal() {
   hideModalAnimated(addCustomerModal);
@@ -5912,6 +5918,11 @@ addCustomerForm.addEventListener('submit', async (e) => {
       assignCustomerToWorkOrder(newCustomer);
     } else if (addCustomerContext === 'decl') {
       renderDeclCustomerList();
+    } else if (addCustomerContext === 'kartica') {
+      // Kartica kmeta's own tab (window bridge, same pattern as
+      // window.refreshKarticaCustomer) — select the new customer there
+      // right away, same as this modal's other contexts do.
+      window.selectKarticaCustomer?.(newCustomer.id);
     }
   } catch (err) {
     addCustomerErrorEl.textContent = err.message || 'Napaka pri dodajanju stranke.';
@@ -5995,10 +6006,23 @@ mapModal.addEventListener('click', e => { if (e.target === mapModal) closeMapMod
 
 // ── Tabs ───────────────────────────────────────────────────────
 function switchTab(tab) {
+  // Every floating selection bar (.wlg-selection-bar) in this app is a
+  // fixed-position element living outside its tab's own panel, so hiding
+  // that panel below doesn't hide the bar — it stays floating over
+  // whichever tab is switched to next unless its selection is explicitly
+  // cleared here first (Matej, 2026-12-01: found via the Sledenje case,
+  // confirmed the same root cause applies to every tab with one of these
+  // bars — see clearWoSelection/clearGerkSelection here and
+  // window.fertClearSelections/sledenjeClearSelections in the other
+  // modules).
+  if (currentTab === 'nalogi' && tab !== 'nalogi') { clearWoSelection(); clearGerkSelection(); }
+  if (currentTab === 'sledenje' && tab !== 'sledenje') window.sledenjeClearSelections?.();
+  if (currentTab === 'gnojilni' && tab !== 'gnojilni') window.fertClearSelections?.();
   currentTab = tab;
   tabEvidenca.classList.toggle('tab-btn--active', tab === 'evidenca');
   tabNalogi.classList.toggle('tab-btn--active', tab === 'nalogi');
   tabPlaniranje.classList.toggle('tab-btn--active', tab === 'planiranje');
+  tabKartica.classList.toggle('tab-btn--active', tab === 'kartica');
   tabGnojilni.classList.toggle('tab-btn--active', tab === 'gnojilni');
   tabSledenje.classList.toggle('tab-btn--active', tab === 'sledenje');
   // Poročila has no tab-bar button of its own (opened from the + menu) —
@@ -6007,6 +6031,7 @@ function switchTab(tab) {
   panelEvidenca.hidden   = tab !== 'evidenca';
   panelNalogi.hidden     = tab !== 'nalogi';
   panelPlaniranje.hidden = tab !== 'planiranje';
+  panelKartica.hidden    = tab !== 'kartica';
   panelGnojilni.hidden   = tab !== 'gnojilni';
   panelSledenje.hidden   = tab !== 'sledenje';
   panelReports.hidden    = tab !== 'reports';
@@ -6033,7 +6058,10 @@ function closeReportsView() {
 // toggle. See feedback_ask_admin_only memory.
 function updateFabVisibility() {
   addBtn.hidden = !isAdminView();
-  tabPlaniranje.hidden = !isAdminView();
+  // Planiranje tab hidden for now (2026-11-26) — replaced by "Kartica
+  // kmeta" below; code stays in place, see backlog.
+  tabPlaniranje.hidden = true;
+  tabKartica.hidden = !isAdminView();
   tabGnojilni.hidden = !isAdminView();
   tabSledenje.hidden = !isAdminView();
 }
@@ -6069,6 +6097,7 @@ adminViewToggle.addEventListener('change', () => {
 tabEvidenca.addEventListener('click',   () => switchTab('evidenca'));
 tabNalogi.addEventListener('click',     () => switchTab('nalogi'));
 tabPlaniranje.addEventListener('click', () => switchTab('planiranje'));
+tabKartica.addEventListener('click',    () => switchTab('kartica'));
 tabGnojilni.addEventListener('click',   () => switchTab('gnojilni'));
 tabSledenje.addEventListener('click',   () => switchTab('sledenje'));
 
@@ -7217,6 +7246,11 @@ async function openEditCustomerModal(customerId) {
   editCustNotes.value       = data.notes || '';
   editCustMinimaxId.value   = data.minimax_customer_id ?? '';
 }
+// Reached from Kartica kmeta too (kartica-kmeta.js), same cross-module
+// bridge pattern as window.openWorkOrderDetailById — that module edits a
+// customer's basic data by opening this exact modal rather than
+// duplicating its 14 fields and save/validation logic.
+window.openEditCustomerModal = openEditCustomerModal;
 
 function closeEditCustomerModal() {
   hideModalAnimated(editCustomerModal);
@@ -7274,6 +7308,10 @@ editCustomerForm.addEventListener('submit', async (e) => {
     closeEditCustomerModal();
     renderDeclCustomerList();
     if (declCustomerId === savedId) openDeclDetail(savedId);
+    // Kartica kmeta keeps its own copy of this row — let it refresh if it
+    // defined this (only once that tab has actually loaded), same
+    // optional-bridge pattern as shipping.js's sledenjeRefreshOrders.
+    window.refreshKarticaCustomer?.(savedId);
   } catch (err) {
     editCustomerErrorEl.textContent = err.message || 'Napaka pri shranjevanju stranke.';
     editCustomerErrorEl.hidden = false;

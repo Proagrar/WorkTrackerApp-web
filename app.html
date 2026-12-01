@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-title" content="WorkTracker" />
   <title>WorkTracker — Proagrar</title>
   <link rel="manifest" href="manifest.json" />
-  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="icon" href="icons/Proagrar_icon.png" type="image/png" />
   <link rel="apple-touch-icon" href="icons/Proagrar_icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -56,7 +56,10 @@
       <button id="tabEvidenca" class="tab-btn" data-tab="evidenca">Evidenca dela</button>
       <!-- Admin-only, like the FAB — see updateFabVisibility() in app.js. -->
       <button id="tabPlaniranje" class="tab-btn" data-tab="planiranje" hidden>Planiranje</button>
-      <!-- Admin-only too — same gate as Planiranje (updateFabVisibility()). -->
+      <!-- Admin-only too — same gate as Planiranje (updateFabVisibility()).
+           Took Planiranje's spot in the bar (2026-11-26) — Planiranje itself
+           stays coded and hidden for possible later restoration. -->
+      <button id="tabKartica" class="tab-btn" data-tab="kartica" hidden>Kartica kmeta</button>
       <button id="tabGnojilni" class="tab-btn" data-tab="gnojilni" hidden>Izračun gnojila</button>
     </nav>
 
@@ -209,6 +212,78 @@
             </div>
           </div>
           <div id="calendarGrid" class="calendar-grid" role="grid"></div>
+        </section>
+      </section>
+    </div>
+
+    <!-- ── Tab: Kartica kmeta (admin-only) — admin tool for one farmer:
+         edit their basic data, add/edit/delete their GERKs/fields, in a
+         dense Excel-like table (presence of data/statuses, not an
+         analytics dashboard — Matej, 2026-11-26). All behavior lives in
+         kartica-kmeta.js; app.js's switchTab() only shows/hides
+         #panelKartica, same split as Planiranje/planning.js and
+         Gnojilni/fertilization.js. See project_kartica_kmeta_dashboard
+         memory for how this evolved. -->
+    <div id="panelKartica" class="tab-panel" hidden>
+      <section class="kartica-shell" aria-label="Kartica kmeta">
+        <aside class="kartica-col kartica-col--customers">
+          <div class="kartica-col-head kartica-col-head--customers">
+            <div>
+              <p class="kartica-eyebrow">Kmetje</p>
+              <p id="karticaCustomerCount" class="kartica-subtext"></p>
+            </div>
+            <button type="button" id="karticaAddCustomerBtn" class="btn btn-secondary btn-sm">+ Dodaj stranko</button>
+          </div>
+          <div class="kartica-search">
+            <input id="karticaSearch" type="search" placeholder="Išči kmeta po imenu…" aria-label="Išči kmeta">
+          </div>
+          <label class="kartica-filter">
+            <input type="checkbox" id="karticaFilterHasOrder" checked>
+            Z delovnim nalogom
+          </label>
+          <div id="karticaCustomerList" class="kartica-customer-list"></div>
+        </aside>
+
+        <section class="kartica-col kartica-col--main">
+          <div class="kartica-quad-row">
+            <!-- Upper-left quarter (Matej, 2026-11-26): editing the
+                 farmer's own basic data — reuses the existing "Uredi
+                 stranko" modal (window.openEditCustomerModal, app.js)
+                 rather than a second, duplicate edit form. -->
+            <div class="kartica-quad kartica-quad--customer">
+              <div id="karticaCustomerInfo"></div>
+            </div>
+            <div class="kartica-quad kartica-quad--map">
+              <div id="karticaMap" class="kartica-map"></div>
+            </div>
+          </div>
+
+          <div class="kartica-fields-scroll">
+            <div id="karticaFieldsToolbar" class="kartica-fields-toolbar"></div>
+            <div id="karticaFieldForm" hidden></div>
+            <div class="kartica-table-wrap">
+              <table class="kartica-field-table">
+                <thead>
+                  <tr>
+                    <th>GERK</th>
+                    <th>Ime</th>
+                    <th class="kartica-num">Ha</th>
+                    <th>Kultura</th>
+                    <th>Meja</th>
+                    <th>Lab. analiza</th>
+                    <th>Zadnji nalog</th>
+                    <th>OneSoil</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="karticaFieldTableBody"></tbody>
+              </table>
+            </div>
+            <details class="kartica-extra">
+              <summary>Pretekle storitve in dokumenti</summary>
+              <div id="karticaExtra"></div>
+            </details>
+          </div>
         </section>
       </section>
     </div>
@@ -434,6 +509,8 @@
                 </div>
               </div>
             </div>
+            <label class="reports-date-field">Pošiljka od <input type="date" id="sledSegShipDateFrom"></label>
+            <label class="reports-date-field">do <input type="date" id="sledSegShipDateTo"></label>
             <label class="reports-check" title="Skrij segmente, ki so že dodeljeni v kakšno pošiljko">
               <input type="checkbox" id="sledSegHideBoxedCb"> Skrij že v pošiljki
             </label>
@@ -789,6 +866,15 @@
                rendered height changed slightly. -->
           <div class="wo-map-top-left-controls">
             <button type="button" id="woMapLayersBtn" class="wo-map-layers-btn wo-map-layers-btn--detail" aria-pressed="false" title="Prikaži/skrij ceste in imena krajev">🛣 Ceste/imena</button>
+            <!-- Stacked here (Matej, 2026-11-26: "vsi trije gumbi naj bodo
+                 en pod drugim") instead of its own absolute position — that
+                 position (top:13px;left:58px) sat directly beside Ceste/
+                 imena at the same height and overlapped it. Shrinks the
+                 GERK list to a compact code+segment reference (desktop) or
+                 hides it + grows the map to fill the rest of the screen
+                 (phone) — see renderCompactGerkList() and
+                 updateMapExpandState() in app.js. -->
+            <button type="button" id="woMapExpandBtn" class="wo-map-expand-btn">⛶ Razširi</button>
             <!-- Set by highlightGerkOnWoMap() when a GERK row is clicked —
                  just a name label, so it's clear which GERK is highlighted
                  while panning/zooming, not an interactive control. Moved
@@ -806,14 +892,6 @@
               Skrij izvedene
             </label>
           </div>
-          <!-- Own absolute position (not stacked in the controls column
-               above) so it can sit in the map's bottom-right corner on
-               phone, clear of Leaflet's zoom control — see base/mobile
-               CSS. Shrinks the GERK list to a compact code+segment
-               reference (desktop) or hides it + grows the map to fill
-               the rest of the screen (phone) — see renderCompactGerkList()
-               and updateMapExpandState() in app.js. -->
-          <button type="button" id="woMapExpandBtn" class="wo-map-expand-btn">⛶ Razširi</button>
           <!-- Fades out on its own after a successful "Poberi vzorec" —
                see showCaptureToast() in app.js. -->
           <div id="woCaptureToast" class="wo-capture-toast" aria-live="polite"></div>
@@ -997,6 +1075,14 @@
        2026-11-11: "izvoz se je nanašal na narejene načrte"). Content built
        by buildPlanSelectionBar() in fertilization.js. -->
   <div id="fertPlanSelectionBar" class="wlg-selection-bar"></div>
+
+  <!-- Izračun gnojila — čarovnik, korak Polje: same floating bar, shown once
+       2+ GERK-i are checked for the plan — one dropdown sets the crop for
+       all of them at once (Matej, 2026-11-25: "ko nekdo označi enega ali več
+       gerkov, se prikaže action bar z dropdownom za kulture"), replacing the
+       v4.147 inline header select. Content built by buildFieldSelectionBar()
+       in fertilization.js. -->
+  <div id="fertFieldSelectionBar" class="wlg-selection-bar"></div>
 
   <!-- ── Delete Confirm ──────────────────────────────────────── -->
   <!-- ── Work Order Add / Edit Modal ─────────────────────────── -->
@@ -1503,6 +1589,7 @@
   <script type="module" src="app.js"></script>
   <script type="module" src="planning.js"></script>
   <script type="module" src="fertilization.js"></script>
+  <script type="module" src="kartica-kmeta.js"></script>
   <script type="module" src="shipping.js"></script>
   <script>
     if ('serviceWorker' in navigator) {

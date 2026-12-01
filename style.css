@@ -2204,9 +2204,11 @@ button.wlg-segmentation-icon:hover { background: var(--error-bg); }
 }
 
 .wo-map-expand-btn {
-  position: absolute;
-  top: 13px;
-  left: 58px;
+  /* Plain flex child of .wo-map-top-left-controls (position left unset →
+     static) — same reasoning as .wo-map-layers-btn--detail below. Used to
+     have its own absolute position (top:13px;left:58px) directly beside
+     Ceste/imena at the same height, which overlapped it (Matej,
+     2026-11-26). */
   z-index: 1000;
   padding: 5px 10px;
   border: none;
@@ -2774,10 +2776,6 @@ button.wlg-segmentation-icon:hover { background: var(--error-bg); }
      "zgornji rob zemljevida mora biti pod nivojem kamere"). */
   .wo-modal--map-expanded .wo-detail-layout { padding-top: env(safe-area-inset-top); }
   .wo-map-top-left-controls { top: 10px; left: 8px; }
-  /* Razširi moves to the map's bottom-right corner on phone (Matej,
-     2026-11-10) — out of the way of Ceste/imena and Leaflet's zoom
-     control, which otherwise share the top-left corner. */
-  .wo-map-expand-btn { top: auto; left: auto; bottom: 10px; right: 10px; }
   /* The Leaflet/Esri attribution strip along the bottom edge — not
      worth the vertical space it eats on a phone-width map. */
   #woDetailMap .leaflet-control-attribution { display: none; }
@@ -2883,15 +2881,33 @@ button.wlg-segmentation-icon:hover { background: var(--error-bg); }
   /* Gnojilni načrt's tables (plans, lab results with 12 columns, settings)
      need the whole screen; the other tabs keep the 1100px column
      (Matej, 2026-10-30). Sledenje naročilom joined this 2026-11-11 — both
-     its views (Naročila, Segmenti) are wide tables too. */
-  .app-main:has(#panelGnojilni:not([hidden])), .app-main:has(#panelSledenje:not([hidden])) { max-width: none; }
+     its views (Naročila, Segmenti) are wide tables too. Kartica kmeta
+     joined 2026-11-26 (Matej: "izkoristi širino ekrana") — its map/detail
+     column is otherwise capped by the 1100px column for no reason. */
+  .app-main:has(#panelGnojilni:not([hidden])),
+  .app-main:has(#panelSledenje:not([hidden])),
+  .app-main:has(#panelKartica:not([hidden])) { max-width: none; }
   /* …but the tab buttons stay exactly where the 1100px column puts them on
      every other tab (Matej, 2026-10-30). The bar itself stays full width so
      its sticky background still covers content scrolling under it. */
   .app-main:has(#panelGnojilni:not([hidden])) .tab-bar,
-  .app-main:has(#panelSledenje:not([hidden])) .tab-bar {
+  .app-main:has(#panelSledenje:not([hidden])) .tab-bar,
+  .app-main:has(#panelKartica:not([hidden])) .tab-bar {
     padding-left: max(16px, calc((100% - 1100px) / 2 + 16px));
     padding-right: max(16px, calc((100% - 1100px) / 2 + 16px));
+  }
+  /* Kartica kmeta (Matej, 2026-11-26: "vse na enem ekranu, brez
+     scrollanja") — lock the shell to exactly the viewport height left
+     under the header+tab-bar (same calc() as .planning-shell) and let
+     only its own columns' internal lists scroll; row doesn't wrap, so
+     all three columns stay side by side using the full width. Mobile
+     (outside this breakpoint) keeps the natural wrap+page-scroll
+     fallback — three full-height columns can't physically fit on a
+     phone screen regardless of CSS. */
+  .app-main:has(#panelKartica:not([hidden])) .kartica-shell {
+    flex-wrap: nowrap;
+    height: calc(100dvh - var(--header-h) - 58px);
+    overflow: hidden;
   }
 
   .tab-bar { justify-content: flex-start; }
@@ -3730,6 +3746,8 @@ button.wlg-segmentation-icon:hover { background: var(--error-bg); }
 .fert-seg-btn:disabled { cursor: default; }
 
 .fert-org-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-5); border: 1px solid var(--border-light); border-radius: var(--radius-sm); }
+.fert-org-row + .fert-org-row { margin-top: var(--space-3); }
+.fert-org-field + .fert-org-field { margin-top: var(--space-7); padding-top: var(--space-7); border-top: 1px solid var(--border-light); }
 .fert-org-row > select { width: auto; flex: 0 1 260px; }
 .fert-inline { display: inline-flex; align-items: center; gap: var(--space-3); font-size: .8125rem; color: var(--text-secondary); }
 .fert-org-total { flex: 1 1 200px; text-align: right; font-size: .8125rem; }
@@ -3838,3 +3856,138 @@ button.wlg-segmentation-icon:hover { background: var(--error-bg); }
 .checkbox-field input { width: 16px; height: 16px; accent-color: var(--blue-800); }
 /* the ha column the rates currently use */
 .reports-data-table th.reports-col--base { color: var(--blue-800); box-shadow: inset 0 -2px 0 var(--blue-800); }
+
+/* ── Kartica kmeta ──────────────────────────────────────────── */
+/* Admin tool for one farmer (Matej, 2026-11-26: "namenjeno administraciji
+   posameznega kmeta" — not an analytics dashboard, see
+   project_kartica_kmeta_dashboard memory for the full history). Customer
+   list → one main column: a top quad row (customer info+edit / map) above
+   a dense, Excel-like GERK table. Side columns stack on narrow screens
+   (same flex-wrap row + flex:999 on the main column pattern used for
+   other full-page tabs' side menus). */
+.kartica-shell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  padding: var(--space-8) var(--space-9);
+  align-items: stretch;
+}
+.kartica-col {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+.kartica-col--customers { flex: 1 1 260px; max-width: 300px; min-width: 240px; display: flex; flex-direction: column; min-height: 0; }
+.kartica-col--main      { flex: 999 1 560px; min-width: 0; min-height: 0; background: none; border: none; box-shadow: none; display: flex; flex-direction: column; }
+
+.kartica-col-head { padding: var(--space-6) var(--space-7) var(--space-4); border-bottom: 1px solid var(--border-light); }
+.kartica-col-head--customers { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); }
+.kartica-col-head--customers .btn { flex: 0 0 auto; white-space: nowrap; }
+.kartica-eyebrow { margin: 0; font-size: .6875rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); }
+.kartica-subtext { margin: 2px 0 0; font-size: .8125rem; color: var(--text-secondary); }
+
+.kartica-search { padding: var(--space-5) var(--space-6); border-bottom: 1px solid var(--border-light); }
+.kartica-search input { width: 100%; height: 36px; padding: 0 var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: .875rem; font-family: var(--font); }
+
+.kartica-filter { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-6); border-bottom: 1px solid var(--border-light); font-size: .8125rem; color: var(--text-secondary); cursor: pointer; }
+.kartica-filter input { width: 16px; height: 16px; accent-color: var(--blue-800); }
+
+.kartica-customer-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--space-3); }
+.kartica-customer-row {
+  width: 100%; display: flex; align-items: center; gap: var(--space-5);
+  padding: var(--space-4) var(--space-5); border: none; border-radius: var(--radius-sm);
+  background: transparent; cursor: pointer; text-align: left; font-family: var(--font);
+}
+.kartica-customer-row:hover { background: var(--background); }
+.kartica-customer-row--active { background: var(--blue-50); }
+.kartica-avatar {
+  flex: 0 0 auto; width: 30px; height: 30px; border-radius: 999px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: .75rem; font-weight: 700; background: var(--border-light); color: var(--blue-800);
+}
+.kartica-customer-row--active .kartica-avatar { background: #fff; }
+.kartica-customer-text { flex: 1 1 auto; min-width: 0; }
+.kartica-customer-name { display: block; font-size: .8438rem; font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kartica-customer-meta { display: block; font-size: .75rem; color: var(--text-secondary); }
+
+/* Top quad row: customer info (+ edit) on the left, map on the right —
+   "zgornja leva četrtina naj bo namenjena urejanju osnovnih podatkov
+   kmeta" (Matej, 2026-11-26). Fixed height so both quads stretch evenly;
+   the field table below gets the rest of the column's height. */
+.kartica-quad-row { display: flex; gap: var(--space-6); flex: 0 0 auto; height: 230px; }
+.kartica-quad {
+  flex: 1 1 0; min-width: 0;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm); overflow: hidden;
+}
+.kartica-quad--customer { padding: var(--space-6) var(--space-7); overflow-y: auto; }
+/* Leaflet's own stylesheet puts its controls/panes at z-index 400-1000;
+   without a stacking context of its own here, those values compare
+   directly against page-level z-indexes (e.g. .modal-backdrop's 200) and
+   paint the map over the "Uredi stranko" modal (Matej, 2026-11-26).
+   position+z-index here caps everything inside to this box's own place
+   in the stacking order instead. */
+.kartica-quad--map { padding: 0; position: relative; z-index: 0; }
+
+.kartica-customer-info-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); margin-bottom: var(--space-5); }
+.kartica-customer-info-name { margin: 0; font-size: 1.0625rem; font-weight: 700; color: var(--text-primary); }
+.kartica-customer-info-row { margin: 0 0 4px; font-size: .8125rem; color: var(--text-secondary); }
+.kartica-customer-info-row strong { color: var(--text-primary); font-weight: 600; }
+
+.kartica-map { width: 100%; height: 100%; }
+
+.kartica-boundary-badge { display: inline-flex; align-items: center; font-size: .6875rem; font-weight: 600; padding: 3px 8px; border-radius: 20px; white-space: nowrap; }
+.kartica-boundary-badge--cona { background: var(--success-bg); color: var(--success); }
+.kartica-boundary-badge--meja { background: var(--blue-50);    color: var(--blue-800); }
+.kartica-boundary-badge--brez { background: var(--error-bg);   color: var(--error); }
+
+.kartica-onesoil-pill { display: inline-flex; align-items: center; font-size: .6875rem; font-weight: 600; padding: 2px 8px; border-radius: 20px; white-space: nowrap; }
+.kartica-onesoil-pill--unknown  { background: var(--border-light); color: var(--text-secondary); }
+.kartica-onesoil-pill--checking { background: var(--border-light); color: var(--text-secondary); }
+.kartica-onesoil-pill--found    { background: var(--success-bg); color: var(--success); }
+.kartica-onesoil-pill--not-found{ background: var(--warning-bg); color: var(--warning); }
+
+.kartica-empty-note { margin: 0; font-size: .8125rem; color: var(--text-secondary); padding: var(--space-4) 0; }
+.kartica-section-title { margin: 0 0 var(--space-4); font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: var(--text-muted); }
+
+/* Toolbar + dense Excel-like GERK table — the main content (Matej,
+   2026-11-26: "Seznam mora biti kompakten, kot tabela v Excelu"). One
+   scroll region holds the toolbar, table and the collapsed extra section
+   together, below the fixed-height quad row above. */
+.kartica-fields-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-top: var(--space-7); display: flex; flex-direction: column; gap: var(--space-6); }
+.kartica-fields-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-5); flex-wrap: wrap; }
+.kartica-fields-toolbar h2 { margin: 0; font-size: 1rem; font-weight: 700; color: var(--text-primary); }
+
+.kartica-field-form { display: flex; flex-wrap: wrap; gap: var(--space-5); align-items: flex-end; padding: var(--space-6); border: 1px solid var(--border-light); border-radius: var(--radius-md); background: var(--background); }
+.kartica-field-form .field { min-width: 120px; }
+.kartica-field-form .field-input { height: 34px; }
+
+.kartica-table-wrap { overflow-x: auto; border: 1px solid var(--border-light); border-radius: var(--radius-md); }
+.kartica-field-table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: .8125rem; }
+.kartica-field-table th {
+  position: sticky; top: 0; z-index: 1;
+  text-align: left; font-size: .6875rem; font-weight: 700; text-transform: uppercase; letter-spacing: .03em;
+  color: var(--text-muted); background: var(--surface); padding: 6px 8px; border-bottom: 1px solid var(--border-light);
+}
+.kartica-field-table td { padding: 5px 8px; border-bottom: 1px solid var(--border-light); white-space: nowrap; color: var(--text-primary); }
+.kartica-field-table tbody tr:hover { background: var(--background); }
+.kartica-field-table td.kartica-num, .kartica-field-table th.kartica-num { text-align: right; font-variant-numeric: tabular-nums; }
+.kartica-field-table td.kartica-actions { text-align: right; }
+.kartica-table-btn { background: none; border: none; cursor: pointer; padding: 2px 5px; font-size: .875rem; color: var(--text-secondary); line-height: 1; }
+.kartica-table-btn:hover { color: var(--text-primary); }
+.kartica-table-btn--danger:hover { color: var(--error); }
+
+.kartica-doc-list { display: flex; flex-direction: column; gap: var(--space-3); }
+.kartica-doc-row { display: flex; justify-content: space-between; gap: var(--space-5); font-size: .8125rem; color: var(--text-primary); }
+
+.kartica-timeline-table { width: 100%; border-collapse: collapse; font-size: .8125rem; }
+.kartica-timeline-table th { text-align: left; font-size: .6875rem; font-weight: 700; text-transform: uppercase; color: var(--text-muted); padding: 4px 8px; border-bottom: 1px solid var(--border-light); }
+.kartica-timeline-table td { padding: 6px 8px; border-bottom: 1px solid var(--border-light); color: var(--text-primary); }
+
+.kartica-extra { border: 1px solid var(--border-light); border-radius: var(--radius-md); padding: var(--space-5) var(--space-6); }
+.kartica-extra summary { cursor: pointer; font-size: .8125rem; font-weight: 600; color: var(--text-secondary); }
+.kartica-extra[open] summary { margin-bottom: var(--space-5); }
+.kartica-extra-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-7); }
+
