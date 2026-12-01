@@ -2,7 +2,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
 // Bump alongside sw.js's CACHE constant on every push to GitHub.
-const APP_VERSION = 'v4.164';
+const APP_VERSION = 'v4.170';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 document.getElementById('appVersion').textContent = APP_VERSION;
@@ -272,6 +272,7 @@ const editCustPostCode     = document.getElementById('editCustPostCode');
 const editCustCity         = document.getElementById('editCustCity');
 const editCustCountry      = document.getElementById('editCustCountry');
 const editCustRegion       = document.getElementById('editCustRegion');
+const editCustFarmType     = document.getElementById('editCustFarmType');
 const editCustSalesPerson  = document.getElementById('editCustSalesPerson');
 const editCustPartnerId    = document.getElementById('editCustPartnerId');
 const editCustNotes        = document.getElementById('editCustNotes');
@@ -4119,7 +4120,7 @@ async function updateSampleNo(inputEl) {
   } catch (e) {
     // 23505 = unique_violation on (delovni_nalog_gerk_id, sample_no) — same
     // constraint as addSample, hit here if renamed to a number already in use.
-    showFormError(e.code === '23505'
+    alert(e.code === '23505'
       ? 'Ta št. segmenta je znotraj GERK-a že v uporabi.'
       : (e.message || 'Napaka pri shranjevanju.'));
     if (sample) inputEl.value = sample.sample_no;
@@ -4171,7 +4172,7 @@ async function updateSampleComment(inputEl) {
     inputEl.closest('tr')?.classList.toggle('wlg-sample-row--flagged', flagged);
     refreshGerkFlagDot(inputEl.closest('.wlg-row'));
   } catch (e) {
-    showFormError(e.message || 'Napaka pri shranjevanju.');
+    alert(e.message || 'Napaka pri shranjevanju.');
     if (sample) inputEl.value = sample.comment || '';
   } finally {
     inputEl.disabled = false;
@@ -4197,7 +4198,7 @@ async function updateSampleVzorcenje(selectEl) {
     selectEl.closest('tr')?.classList.toggle('wlg-sample-row--flagged', flagged);
     refreshGerkFlagDot(selectEl.closest('.wlg-row'));
   } catch (e) {
-    showFormError(e.message || 'Napaka pri shranjevanju.');
+    alert(e.message || 'Napaka pri shranjevanju.');
     if (sample) selectEl.value = sample.sampling_note || '';
   } finally {
     selectEl.disabled = false;
@@ -4217,7 +4218,7 @@ async function updateSampleGlobina(selectEl) {
     if (error) throw error;
     if (sample) sample.sampling_depth_cm = value;
   } catch (e) {
-    showFormError(e.message || 'Napaka pri shranjevanju.');
+    alert(e.message || 'Napaka pri shranjevanju.');
     if (sample) selectEl.value = sample.sampling_depth_cm ?? '';
   } finally {
     selectEl.disabled = false;
@@ -4452,6 +4453,25 @@ async function confirmReplaceExistingSegmentation(gerkCode, type) {
   );
 }
 
+// Shared by both KML import forms — a zone's segment_id (gerk_segment.label)
+// becomes the segment's sample_no, the number printed on the physical lab
+// sample bag, so it has to be unique across every GERK, not just within
+// this one. The same label already belonging to a DIFFERENT GERK almost
+// always means the wrong file was picked, or the sampling vendor reused a
+// number by mistake — surfaced as a confirm before import, same pattern as
+// confirmReplaceExistingSegmentation above (Matej, 2026-12-01). Re-importing
+// the SAME GERK's own segmentation is unaffected (check_duplicate_segment_
+// labels excludes p_gerk_id itself) — that case is already handled by the
+// replace-confirmation above.
+async function confirmNoDuplicateSegmentLabels(gerkCode, segments) {
+  const labels = segments.map(s => s.label);
+  const { data, error } = await supabase.rpc('check_duplicate_segment_labels', { p_gerk_id: gerkCode, p_labels: labels });
+  if (error) { console.warn('check_duplicate_segment_labels failed', error); return true; } // a failed check shouldn't block the import itself
+  if (!data?.length) return true;
+  const lines = data.map(r => `Segment ${r.label} je že uporabljen pri GERK-u "${r.other_gerk_id}".`).join('\n');
+  return confirm(`${lines}\n\nTo je lahko napaka (napačna datoteka ali podvojena oznaka). Nadaljujem z uvozom za GERK "${gerkCode}"?`);
+}
+
 // Top-level (one instance per work order, above the GERK list) rather
 // than per-row — importing enriches the matching GERK if it's already
 // on this order, or adds it first if not, so it can't be scoped to a
@@ -4551,6 +4571,7 @@ async function confirmKmlImport(btn) {
       const gerkCode = imp.gerkCode.trim();
       try {
         if (!(await confirmReplaceExistingSegmentation(gerkCode, type))) continue;
+        if (!(await confirmNoDuplicateSegmentLabels(gerkCode, imp.segments))) continue;
 
         let gerk = (currentDetailWorkOrder.delovni_nalogi_gerki || []).find(g => g.gerk_code === gerkCode);
         if (!gerk) {
@@ -6113,6 +6134,7 @@ const WO_SORT_COLUMNS = [
   { key: 'stranka',  label: 'Stranka' },
   { key: 'trajanje', label: 'Čas', center: true },
   { key: 'gerki',    label: 'GERKI', center: true },
+  { key: 'segmenti', label: 'Št. seg.', center: true },
   { key: 'ha',       label: 'Ha' },
   { key: 'izvajalec', label: 'Izvajalec' },
   { key: 'status',   label: 'Status' },
@@ -6132,6 +6154,7 @@ function sortWorkOrderRows(rows) {
       case 'stranka':  cmp = a.stranka.localeCompare(b.stranka); break;
       case 'trajanje': cmp = a.totalMinutes - b.totalMinutes; break;
       case 'gerki':    cmp = a.gerkCount - b.gerkCount; break;
+      case 'segmenti': cmp = a.segCount - b.segCount; break;
       case 'ha':       cmp = a.totalHa - b.totalHa; break;
       case 'izvajalec': cmp = a.izvajalec.localeCompare(b.izvajalec); break;
       case 'status':   cmp = (WO_STATUS_ORDER[a.status] ?? 99) - (WO_STATUS_ORDER[b.status] ?? 99); break;
@@ -6264,6 +6287,7 @@ function renderWorkOrders() {
       stranka:      wo.customers?.naziv || wo.customers?.company_name || '—',
       totalMinutes: workOrderDurations[wo.id] || 0,
       gerkCount:    gerks.length,
+      segCount:     gerks.reduce((s, g) => s + (g.delovni_nalogi_vzorci || []).length, 0),
       totalHa:      workOrderTotalHa(wo),
       izvajalec:    wo.profiles?.full_name || '—',
       status:       wo.status,
@@ -6301,6 +6325,7 @@ function renderWorkOrders() {
         <span class="wo-c-stranka">${escHtml(r.stranka)}</span>
         <span class="wo-c-duration">${r.totalMinutes > 0 ? fmtHM(r.totalMinutes) : '—'}</span>
         <span class="wo-c-gerki">${r.gerkCount || '—'}</span>
+        <span class="wo-c-segmenti">${r.segCount || '—'}</span>
         <span class="lc-ha">${haStr}</span>
         <span class="wo-c-izvajalec">${escHtml(r.izvajalec)}</span>
         <span class="wo-status-badge wo-status--${slugStatus(r.status)}">${escHtml(r.status)}</span>
@@ -7067,6 +7092,7 @@ async function confirmNewKmlImport(btn) {
       const gerkCode = imp.gerkCode.trim();
       try {
         if (!(await confirmReplaceExistingSegmentation(gerkCode, type))) continue;
+        if (!(await confirmNoDuplicateSegmentLabels(gerkCode, imp.segments))) continue;
 
         const { data: segmentationId, error } = await supabase.rpc('import_gerk_segmentation', {
           p_gerk_id:    gerkCode,
@@ -7219,7 +7245,7 @@ async function openEditCustomerModal(customerId) {
 
   const { data, error } = await supabase
     .from('customers')
-    .select('naziv, company_name, contact_name, email, phone, address_street, address_city, address_post_code, country, vat_number, region, sales_person, partner_id, notes, minimax_customer_id')
+    .select('naziv, company_name, contact_name, email, phone, address_street, address_city, address_post_code, country, vat_number, region, sales_person, partner_id, notes, minimax_customer_id, farm_type')
     .eq('id', customerId)
     .single();
 
@@ -7241,6 +7267,7 @@ async function openEditCustomerModal(customerId) {
   editCustCity.value        = data.address_city || '';
   editCustCountry.value     = data.country || 'Slovenija';
   editCustRegion.value      = data.region || '';
+  editCustFarmType.value    = data.farm_type || '';
   editCustSalesPerson.value = data.sales_person || '';
   editCustPartnerId.value   = data.partner_id || '';
   editCustNotes.value       = data.notes || '';
@@ -7286,6 +7313,7 @@ editCustomerForm.addEventListener('submit', async (e) => {
         address_city: editCustCity.value.trim() || null,
         country: editCustCountry.value,
         region: editCustRegion.value.trim() || null,
+        farm_type: editCustFarmType.value || null,
         sales_person: editCustSalesPerson.value.trim() || null,
         partner_id: editCustPartnerId.value.trim() || null,
         notes: editCustNotes.value.trim() || null,
