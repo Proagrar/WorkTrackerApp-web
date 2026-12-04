@@ -2,10 +2,20 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
 // Bump alongside sw.js's CACHE constant on every push to GitHub.
-const APP_VERSION = 'v4.170';
+const APP_VERSION = 'v4.188';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 document.getElementById('appVersion').textContent = APP_VERSION;
+
+// SheetJS, loaded only when a real .xlsx export/import actually starts —
+// same CDN/version as fertilization.js's own loadSheetJs (kept in sync
+// deliberately, so the two never silently diverge).
+const SHEETJS_URL = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
+let XLSX = null;
+async function loadSheetJs() {
+  if (!XLSX) XLSX = await import(SHEETJS_URL);
+  return XLSX;
+}
 
 // ── State ──────────────────────────────────────────────────────
 let currentUser  = null;
@@ -37,8 +47,9 @@ let reportsChartMetric   = 'time'; // 'time' | 'ha' — second toggle above the 
 let reportsUseSampledHa  = (() => { try { return localStorage.getItem('reportsUseSampledHa') === '1'; } catch { return false; } })();
 let workOrders       = [];
 let workOrdersLoaded = false;
-let workOrderCenterPoints = {}; // work_order_id -> {lat, lng}, from get_work_orders_center_points
-let workOrderDurations    = {}; // work_order_id -> total logged minutes, from get_work_orders_durations
+let workOrderCenterPoints  = {}; // work_order_id -> {lat, lng}, from get_work_orders_center_points
+let workOrderDurations     = {}; // work_order_id -> total logged minutes, from get_work_orders_durations
+let workOrderCompletedGerks = {}; // work_order_id -> Set(gerk_code) marked completed, from get_work_orders_completed_gerks
 let customers        = [];
 let operatorsList    = [];
 
@@ -96,6 +107,14 @@ const woAddExistingGerkBtn = document.getElementById('woAddExistingGerkBtn');
 const woImportZonesWrap = document.getElementById('woImportZonesWrap');
 const woKmlInput = document.getElementById('woKmlInput');
 const woImportZonesPickBtn = document.getElementById('woImportZonesPickBtn');
+const woOneSoilImportBtn = document.getElementById('woOneSoilImportBtn');
+const woLabTemplateModal = document.getElementById('woLabTemplateModal');
+const woLabTemplateModalClose = document.getElementById('woLabTemplateModalClose');
+const woLabTemplateCountry = document.getElementById('woLabTemplateCountry');
+const woLabTemplateType = document.getElementById('woLabTemplateType');
+const woLabTemplateHint = document.getElementById('woLabTemplateHint');
+const woLabTemplateCancelBtn = document.getElementById('woLabTemplateCancelBtn');
+const woLabTemplateConfirmBtn = document.getElementById('woLabTemplateConfirmBtn');
 const woImportZonesForm = document.getElementById('woImportZonesForm');
 const woImportZonesFiles = document.getElementById('woImportZonesFiles');
 const woImportZonesGerkList = document.getElementById('woImportZonesGerkList');
@@ -355,6 +374,7 @@ const woCustomerGerksList = document.getElementById('woCustomerGerksList');
 const woNewImportZonesWrap      = document.getElementById('woNewImportZonesWrap');
 const woNewKmlInput             = document.getElementById('woNewKmlInput');
 const woNewImportZonesPickBtn   = document.getElementById('woNewImportZonesPickBtn');
+const woNewOneSoilImportBtn     = document.getElementById('woNewOneSoilImportBtn');
 const woNewImportZonesForm      = document.getElementById('woNewImportZonesForm');
 const woNewImportZonesFiles     = document.getElementById('woNewImportZonesFiles');
 const woNewImportZonesGerkList  = document.getElementById('woNewImportZonesGerkList');
@@ -968,6 +988,12 @@ function buildGerkPlanRows(workOrder, todaysGerks) {
     // its real owner/date so an admin editing it doesn't default the
     // edit panel to the currently-viewed date/operator — see saveGerkEdit.
     const lockedOther = locked && locked !== mine ? locked : null;
+    // RLS no longer lets a plain operator read another operator's row at
+    // all (others is empty for them even when someone else really did
+    // start/finish this GERK) — get_order_locked_gerks is the only
+    // surviving signal in that case: enough to disable Start/show
+    // "already done", never enough to reveal who or when.
+    const anonLocked = !locked && !!currentLockedGerks[pf.gerk_code]?.locked;
     return {
       code:      pf.gerk_code,
       gerkId:    pf.id,
@@ -977,7 +1003,8 @@ function buildGerkPlanRows(workOrder, todaysGerks) {
       startTime: locked?.start_time ?? null,
       endTime:   locked?.end_time ?? null,
       duration:  locked?.duration ?? null,
-      completed: locked?.completed ?? false,
+      completed: locked?.completed ?? (anonLocked && !!currentLockedGerks[pf.gerk_code]?.completed),
+      anonLocked,
       ownerId:   lockedOther?.work_logs?.operator_id ?? null,
       ownerDate: lockedOther?.work_logs?.work_date ?? null,
       canEnd:    !!mine?.start_time && !mine?.completed,
@@ -991,10 +1018,13 @@ function buildGerkPlanRows(workOrder, todaysGerks) {
     const others = othersByCode[g.gerk_code] || [];
     const locked = lockedEntryFor(g, others);
     const lockedOther = locked && locked !== g ? locked : null;
+    const anonLocked = !locked && !!currentLockedGerks[g.gerk_code]?.locked;
     rows.push({
       code: g.gerk_code, hectares: g.hectares, lokacija: null,
       startTime: locked?.start_time ?? null, endTime: locked?.end_time ?? null,
-      duration: locked?.duration ?? null, completed: locked?.completed ?? false,
+      duration: locked?.duration ?? null,
+      completed: locked?.completed ?? (anonLocked && !!currentLockedGerks[g.gerk_code]?.completed),
+      anonLocked,
       ownerId:   lockedOther?.work_logs?.operator_id ?? null,
       ownerDate: lockedOther?.work_logs?.work_date ?? null,
       canEnd: !!g.start_time && !g.completed,
@@ -1378,7 +1408,7 @@ function renderWorkLogGerkRows(rows) {
     const ha   = r.hectares != null ? `${Number(r.hectares).toFixed(2)} ha` : (f?.area ? `${f.area} ha` : '');
     const meta = [ha, r.lokacija].filter(Boolean).join(' · ');
     const completed = !!r.completed;
-    const locked    = !!r.startTime; // any start recorded anywhere — mine or someone else's
+    const locked    = !!r.startTime || !!r.anonLocked; // any start recorded anywhere — mine, someone else's (visible), or someone else's (anonymous, see anonLocked)
     const canEnd    = !!r.canEnd;    // only the entry's own operator may press Konec
     const samples   = r.samples || [];
     const others    = r.otherEntries || [];
@@ -1398,9 +1428,9 @@ function renderWorkLogGerkRows(rows) {
         </div>
         <div class="wlg-times">
           <button type="button" class="wlg-toggle-btn" data-action="wlg-start" ${locked ? 'disabled' : ''}>Start</button>
-          <span class="wlg-time-value" data-role="start-value">${fmtClock(r.startTime)}</span>
+          <span class="wlg-time-value" data-role="start-value">${r.anonLocked && !r.startTime ? '🔒' : fmtClock(r.startTime)}</span>
           <button type="button" class="wlg-toggle-btn" data-action="wlg-end" ${canEnd ? '' : 'disabled'}>Konec</button>
-          <span class="wlg-time-value" data-role="end-value">${fmtClock(r.endTime)}</span>
+          <span class="wlg-time-value" data-role="end-value">${r.anonLocked && !r.endTime ? (completed ? '🔒' : '') : fmtClock(r.endTime)}</span>
           <button type="button" class="btn btn-icon wlg-edit-btn" data-action="wlg-edit-toggle" aria-label="Uredi čas">✎</button>
         </div>
         <div class="wlg-edit-panel" hidden>
@@ -1417,6 +1447,10 @@ function renderWorkLogGerkRows(rows) {
           <button type="button" class="btn btn-secondary btn-sm" data-action="wlg-edit-cancel">Prekliči</button>
           ${isAdminView() && r.gerkId ? `<button type="button" class="btn btn-danger btn-sm" data-action="wlg-remove-gerk" data-gerk-row-id="${escHtml(r.gerkId)}">Odstrani GERK</button>` : ''}
         </div>
+        ${r.anonLocked ? `
+        <div class="wlg-others">
+          <span class="wlg-others-item">${completed ? '✓' : '•'} Že oddelano (podrobnosti vidi admin/vodja organizacije)</span>
+        </div>` : ''}
         ${others.length ? `
         <div class="wlg-others">
           ${others.map(o => {
@@ -2051,7 +2085,8 @@ let currentDetailWorkOrder = null;
 let currentDetailLogId     = null;
 let currentDetailDate      = null;
 let currentRoadTimeEntries = [];
-let currentAllGerkEntries  = []; // every operator's work_log_gerks for this work order — powers the "who else worked on this" view
+let currentAllGerkEntries  = []; // every operator's work_log_gerks for this work order — powers the "who else worked on this" view (admin/supervisor only, see canSeeOtherOperators)
+let currentLockedGerks     = {}; // gerk_code -> {locked, completed}, from get_order_locked_gerks — the privacy-safe "already done by someone" fact for plain operators, who can no longer read other operators' raw work_logs rows (RLS, 2026-12-02)
 let currentCapturedPoints  = []; // gerk_captured_point rows for this work order — the right-side map capture panel
 let currentGerkSegments    = []; // get_work_order_gerk_segments rows — one per imported zone, powers the per-GERK badge + map layer
 let currentGerkShapes      = []; // get_work_order_gerk_shapes rows — official ARKOD registry boundary per GERK code, fallback for the ZIP export when there's no KML-imported zone
@@ -2107,6 +2142,13 @@ async function openWorkOrderDetail(workOrder, planId = null) {
   if (isAdminView()) loadPlanDateForDetail(workOrder.id, planId); // fire-and-forget, re-renders the header itself once resolved
   if (isAdminView()) loadIzvajalecEditOptions(); // fire-and-forget, same — see below
 
+  // fields (incl. each GERK's own GPS pin) only ever loads once, at boot —
+  // a session left open for hours would keep showing/missing a pin from
+  // whatever fields looked like that morning, with no way to tell it was
+  // stale (Matej, 2026-12-03: "za isti GERK jaz vidim piko, nekdo drug ne").
+  // Awaited (not fire-and-forget) — renderWorkLogGerkRows below reads
+  // `fields` directly, so it must already be current before that render.
+  await loadFields();
   await loadDetailForDate();
 
   showModalAnimated(formModal);
@@ -2930,6 +2972,14 @@ async function loadDetailForDate() {
   renderRoadTimeList();
 
   currentAllGerkEntries = allEntries || [];
+  // A plain operator's own RLS no longer returns other operators' rows at
+  // all (tightened 2026-12-02 — a job split between two people must not
+  // leak the other's name/times), so this RPC is the only source left for
+  // "someone already did this GERK" — fetched for everyone, cheap, and
+  // buildGerkPlanRows only falls back to it when the richer path has
+  // nothing (admin/supervisor keep seeing full detail via currentAllGerkEntries).
+  const { data: lockedRows } = await supabase.rpc('get_order_locked_gerks', { p_work_order_id: currentDetailWorkOrder.id });
+  currentLockedGerks = Object.fromEntries((lockedRows || []).map(r => [r.gerk_code, { locked: r.locked, completed: r.completed }]));
   renderWorkLogGerkRows(buildGerkPlanRows(currentDetailWorkOrder, existingLog?.work_log_gerks || []));
   updateOrderHeader();
 }
@@ -4489,7 +4539,7 @@ function showKmlImportError(msg) {
 function renderKmlImportFiles() {
   woImportZonesFiles.innerHTML = pendingKmlImports.map((imp, i) => `
     <div class="wlg-import-zones-file-row">
-      <span class="wlg-import-zones-filename">${escHtml(imp.file.name)} (${imp.segments.length} ${imp.segments.length === 1 ? 'cona' : 'cone'})</span>
+      <span class="wlg-import-zones-filename">${imp.file ? escHtml(imp.file.name) : `OneSoil${imp.productivity?.length ? ' (+ VRA)' : ''}`} (${imp.segments.length} ${imp.segments.length === 1 ? 'cona' : 'cone'})</span>
       <input type="text" class="sample-field-input wlg-import-zones-file-gerk" data-index="${i}" placeholder="GERK" list="woImportZonesGerkList" autocomplete="off" value="${escHtml(imp.gerkCode)}">
       ${pendingKmlImports.length > 1 ? `<button type="button" class="btn btn-icon wlg-import-zones-file-remove" data-index="${i}" aria-label="Odstrani datoteko" title="Odstrani datoteko">✕</button>` : ''}
     </div>`).join('');
@@ -4546,6 +4596,46 @@ async function onKmlFileSelected(input) {
 function cancelKmlImport() {
   pendingKmlImports = [];
   woImportZonesForm.hidden = true;
+}
+
+// Fetches a GERK's zone geometry + VRA productivity straight from OneSoil
+// (onesoil-fetch-segmentation Edge Function) instead of a manual KML
+// export/upload — feeds the exact same pendingKmlImports/confirm flow as
+// onKmlFileSelected above, so every existing safety check (replace-
+// confirmation, duplicate-label check, import_gerk_segmentation RPC)
+// applies unchanged. Single GERK per click (prompt, not a file picker) —
+// matches how one KML file = one field already works today.
+async function onOneSoilImportClick() {
+  const gerkCode = (prompt('Koda GERK-a za uvoz iz OneSoila:') || '').trim();
+  if (!gerkCode) return;
+
+  woImportZonesError.hidden = true;
+  woOneSoilImportBtn.disabled = true;
+  woOneSoilImportBtn.textContent = 'Iščem v OneSoilu…';
+  try {
+    const existingGerk = (currentDetailWorkOrder.delovni_nalogi_gerki || []).find(g => g.gerk_code === gerkCode);
+    const { data, error } = await supabase.functions.invoke('onesoil-fetch-segmentation', {
+      body: { gerk_code: gerkCode, field_id: existingGerk?.field_id || null },
+    });
+    if (error) throw error;
+    if (data?.error) throw new Error(data.error);
+    if (!data?.segments?.length) throw new Error('OneSoil ni vrnil con.');
+
+    pendingKmlImports = [{ file: null, segments: data.segments, gerkCode, productivity: data.productivity || [] }];
+    woImportZonesGerkList.innerHTML = (currentDetailWorkOrder.delovni_nalogi_gerki || [])
+      .map(g => `<option value="${escHtml(g.gerk_code)}">`).join('');
+    renderKmlImportFiles();
+    woImportZonesType.value = 'vzorčenje';
+    woImportZonesGlobina.value = '';
+    updateImportZonesGlobinaVisibility();
+    woImportZonesDate.value = todayISO();
+    woImportZonesForm.hidden = false;
+  } catch (e) {
+    showKmlImportError(`OneSoil: ${e.message || e}`);
+  } finally {
+    woOneSoilImportBtn.disabled = false;
+    woOneSoilImportBtn.textContent = 'Uvozi iz OneSoil';
+  }
 }
 
 async function confirmKmlImport(btn) {
@@ -4605,6 +4695,18 @@ async function confirmKmlImport(btn) {
           p_segments:   imp.segments,
         });
         if (importError) throw importError;
+
+        // Imported straight from OneSoil (not a KML file) and it came with
+        // productivity numbers — persist them now that there's a real
+        // segmentation_id to key them against. A failure here shouldn't
+        // undo the geometry import that already succeeded, so it's logged,
+        // not thrown.
+        if (imp.productivity?.length) {
+          const { data: prodData, error: prodError } = await supabase.functions.invoke('onesoil-save-productivity', {
+            body: { segmentation_id: segmentationId, productivity: imp.productivity },
+          });
+          if (prodError || prodData?.error) console.warn('OneSoil productivity save failed for', gerkCode, prodError || prodData?.error);
+        }
 
         // Ha priority: KML import (actual measured geometry) > manual entry
         // > fields registry — a freshly imported zone's own area
@@ -4698,6 +4800,7 @@ function updateImportZonesGlobinaVisibility() {
 
 woImportZonesPickBtn.addEventListener('click', () => woKmlInput.click());
 woKmlInput.addEventListener('change', () => onKmlFileSelected(woKmlInput));
+woOneSoilImportBtn.addEventListener('click', onOneSoilImportClick);
 woImportZonesType.addEventListener('change', updateImportZonesGlobinaVisibility);
 woImportZonesCancelBtn.addEventListener('click', cancelKmlImport);
 woImportZonesConfirmBtn.addEventListener('click', () => confirmKmlImport(woImportZonesConfirmBtn));
@@ -6170,10 +6273,10 @@ async function loadWorkOrders() {
       <p>Nalaganje...</p>
     </div>`;
 
-  const [{ data, error }, { data: centerPoints }, { data: durations }] = await Promise.all([
+  const [{ data, error }, { data: centerPoints }, { data: durations }, { data: completedGerks }] = await Promise.all([
     supabase
       .from('delovni_nalogi')
-      .select('*, customers(naziv, company_name, minimax_customer_id, vat_number), profiles(full_name), delovni_nalogi_gerki(id, gerk_code, kolicina_ha, lokacija, tip_lab_analize, field_id, fields(name), delovni_nalogi_vzorci(id, sample_no, sampling_date, sending_date, sampling_note, sending_note, sampling_depth_cm, area_ha, comment))')
+      .select('*, customers(naziv, company_name, minimax_customer_id, vat_number, country), profiles(full_name), delovni_nalogi_gerki(id, gerk_code, kolicina_ha, lokacija, tip_lab_analize, field_id, fields(name), delovni_nalogi_vzorci(id, sample_no, sampling_date, sending_date, sampling_note, sending_note, sampling_depth_cm, area_ha, comment))')
       .order('ustvarjen', { ascending: false }),
     // One batched call for every row's map point, instead of one RPC
     // round trip per row — see get_work_orders_center_points.
@@ -6181,6 +6284,9 @@ async function loadWorkOrders() {
     // Same batching reasoning, for the Trajanje column — see
     // get_work_orders_durations.
     supabase.rpc('get_work_orders_durations'),
+    // Same batching reasoning, for the GERKI/Št. seg. "done/total" counts
+    // — see get_work_orders_completed_gerks.
+    supabase.rpc('get_work_orders_completed_gerks'),
   ]);
 
   if (error) {
@@ -6194,6 +6300,10 @@ async function loadWorkOrders() {
   workOrderDurations = Object.fromEntries(
     (durations || []).map(d => [d.work_order_id, d.total_minutes])
   );
+  workOrderCompletedGerks = {};
+  for (const r of (completedGerks || [])) {
+    (workOrderCompletedGerks[r.work_order_id] ??= new Set()).add(r.gerk_code);
+  }
   workOrders = data ?? [];
   workOrdersLoaded = true;
   // Only re-fetch if the map overview was already opened at least once
@@ -6280,6 +6390,13 @@ function renderWorkOrders() {
   const rowData = fwo.map(wo => {
     const gerks = wo.delovni_nalogi_gerki || [];
     const point = workOrderCenterPoints[wo.id];
+    // A GERK counts as done once Start+Konec are both recorded for it
+    // (any operator, any date — get_work_orders_completed_gerks) — a
+    // segment counts as done when its own GERK is done (Matej, 2026-12-02:
+    // segments don't carry their own separate "picked up" flag).
+    const completedCodes = workOrderCompletedGerks[wo.id] || new Set();
+    const completedGerkCount = gerks.filter(g => completedCodes.has(g.gerk_code)).length;
+    const completedSegCount = gerks.reduce((s, g) => s + (completedCodes.has(g.gerk_code) ? (g.delovni_nalogi_vzorci || []).length : 0), 0);
     return {
       id:           wo.id,
       stevilka:     wo.stevilka,
@@ -6287,7 +6404,9 @@ function renderWorkOrders() {
       stranka:      wo.customers?.naziv || wo.customers?.company_name || '—',
       totalMinutes: workOrderDurations[wo.id] || 0,
       gerkCount:    gerks.length,
+      completedGerkCount,
       segCount:     gerks.reduce((s, g) => s + (g.delovni_nalogi_vzorci || []).length, 0),
+      completedSegCount,
       totalHa:      workOrderTotalHa(wo),
       izvajalec:    wo.profiles?.full_name || '—',
       status:       wo.status,
@@ -6324,8 +6443,8 @@ function renderWorkOrders() {
         <span class="wo-c-vnos">${fmtSampleDate(r.vnos)}</span>
         <span class="wo-c-stranka">${escHtml(r.stranka)}</span>
         <span class="wo-c-duration">${r.totalMinutes > 0 ? fmtHM(r.totalMinutes) : '—'}</span>
-        <span class="wo-c-gerki">${r.gerkCount || '—'}</span>
-        <span class="wo-c-segmenti">${r.segCount || '—'}</span>
+        <span class="wo-c-gerki" title="${r.completedGerkCount} od ${r.gerkCount} GERK-ov oddelanih (Start + Konec)">${r.gerkCount ? `${r.completedGerkCount}/${r.gerkCount}` : '—'}</span>
+        <span class="wo-c-segmenti" title="${r.completedSegCount} od ${r.segCount} segmentov na oddelanih GERK-ih">${r.segCount ? `${r.completedSegCount}/${r.segCount}` : '—'}</span>
         <span class="lc-ha">${haStr}</span>
         <span class="wo-c-izvajalec">${escHtml(r.izvajalec)}</span>
         <span class="wo-status-badge wo-status--${slugStatus(r.status)}">${escHtml(r.status)}</span>
@@ -6664,12 +6783,16 @@ function buildWoSelectionBar() {
       <button type="button" class="wlg-sel-action" data-action-id="wo-sel-export" aria-label="Izvozi izbrane naloge v Excel" title="Izvozi izbrane naloge v Excel">
         ${WLG_SEL_ICON_DOWNLOAD}<span class="wlg-sel-action-label">Izvozi</span>
       </button>
+      <button type="button" class="wlg-sel-action" data-action-id="wo-sel-lab-template" aria-label="Izvozi predlogo Tabela kulture" title="Izvozi predlogo 'Tabela kulture' (SLO/HR, Polje/Trajni nasad)">
+        ${WLG_SEL_ICON_DOWNLOAD}<span class="wlg-sel-action-label">Tabela kulture</span>
+      </button>
       <button type="button" class="wlg-sel-action wlg-sel-action--danger" data-action-id="wo-sel-delete" aria-label="Izbriši izbrane naloge" title="Izbriši izbrane naloge">
         ${WLG_SEL_ICON_TRASH}<span class="wlg-sel-action-label">Izbriši</span>
       </button>
     </div>`;
   woSelectionBar.querySelector('[data-action="wo-sel-close"]').addEventListener('click', clearWoSelection);
   woSelectionBar.querySelector('[data-action-id="wo-sel-export"]').addEventListener('click', e => exportSelectedWorkOrdersToExcel(e.currentTarget));
+  woSelectionBar.querySelector('[data-action-id="wo-sel-lab-template"]').addEventListener('click', openWoLabTemplateModal);
   woSelectionBar.querySelector('[data-action-id="wo-sel-delete"]').addEventListener('click', e => bulkDeleteSelectedWorkOrders(e.currentTarget));
 }
 buildWoSelectionBar();
@@ -6760,6 +6883,94 @@ function exportSelectedWorkOrdersToExcel(btn) {
     btn.disabled = false;
   }
 }
+
+// ── "Tabela kulture" template export — 4 variants (SLO/HR × Polje/Trajni
+// nasad) of a customer-facing Excel sheet, column headers copied verbatim
+// from the 4 real templates in LabResults/ (Matej, 2026-12-04). Only
+// GERK/ARKOD code, area (ha) and field name are filled in — every other
+// column is left blank in the real templates too, for the office/customer
+// to complete by hand afterwards. Separate from (and doesn't touch)
+// exportSelectedWorkOrdersToExcel's own CSV export above.
+const WO_LAB_TEMPLATE_COLUMNS = {
+  Slovenija: {
+    polje: ['GERKI', 'POVRŠINA POLJA (ha)', 'IME POLJA', 'OZELENITEV DA/NE', 'KULTURA 2026', 'KULTURA 2027', 'SLAMA OSTANE DA/NE', 'PRIČAKOVAN PRIDELEK 2027 (u T/h)', 'ORGANSKO GNOJILO DA/NE', 'TIP O.GNOJILA', 'KOLIČINA O.GNOJILA t/ha,m3/h', 'V PRIHODNOSTI ŽELIM UVESTI REGENERATIVNE PRAKSE (DA/NE)'],
+    trajni_nasad: ['GERKI', 'POVRŠINA POLJA (ha)', 'IME POLJA', 'OZELENITEV DA/NE', 'KULTURA (VINOGRAD, SADOVNJAK)', 'SORTA ', 'PRIČAKOVAN PRIDELEK 2027 (u T/h)', 'ORGANSKO GNOJILO DA/NE', 'TIP O.GNOJILA', 'KOLIČINA O.GNOJILA t/ha,m3/h', 'V PRIHODNJE ŽELIM UVAJATI REGENERATIVNE PRAKSE (DA/NE)'],
+  },
+  Hrvaška: {
+    polje: ['ARKOD', 'POVRŠINA ARKODA (ha)', 'IME ARKODA', 'ZELENA GNOJIDBA DA/NE', 'KULTURA 2026', 'KULTURA 2027', 'SLAMA SA POLJA DA/NE', 'PLANIRANI PRINOS 2027 (u T)', 'ORGANSKO GNOJIVO DA/NE', 'TIP O.GNOJIVA', 'KOLIČINA O.GNOJIVA t/ha,m3/h', 'U BUDUĆNOSTI ŽELIM  UVESTI REGENERATIVNE PRAKSE (DA/NE)'],
+    trajni_nasad: ['ARKOD', 'POVRŠINA ARKODA (ha)', 'IME ARKODA', 'ZELENA GNOJIDBA DA/NE', 'KULTURA  (VOČNJAK, VINOGRAD)', 'SORTA ', 'PLANIRANI PRINOS 2027 (u T)', 'ORGANSKO GNOJIVO DA/NE', 'TIP O.GNOJIVA', 'KOLIČINA O.GNOJIVA t/ha,m3/h', 'U BUDUĆNOSTI ŽELIM  UVESTI REGENERATIVNE PRAKSE (DA/NE)'],
+  },
+};
+
+// No country filter on the selected orders — country/tip here only pick
+// which of the 4 templates (column headers) to use. customers.country is
+// too inconsistently filled in to safely gate inclusion on (Matej,
+// 2026-12-04: "Ker so podatki pomanjkljivi, tako preverjanje odstrani") —
+// which orders to include is already decided by what the admin selected
+// in the list, not re-derived here.
+function updateWoLabTemplateHint() {
+  const orders = workOrders.filter(wo => selectedWorkOrderIds.has(wo.id));
+  const gerkCount = new Set(orders.flatMap(wo => (wo.delovni_nalogi_gerki || []).map(g => g.gerk_code))).size;
+  woLabTemplateHint.textContent = `${gerkCount} ${gerkCount === 1 ? 'GERK' : 'GERK-ov'} iz ${orders.length} ${orders.length === 1 ? 'izbranega naloga' : 'izbranih nalogov'}.`;
+}
+
+function openWoLabTemplateModal() {
+  if (!selectedWorkOrderIds.size) return;
+  woLabTemplateCountry.value = 'Slovenija';
+  woLabTemplateType.value = 'polje';
+  updateWoLabTemplateHint();
+  showModalAnimated(woLabTemplateModal);
+}
+function closeWoLabTemplateModal() {
+  hideModalAnimated(woLabTemplateModal);
+}
+woLabTemplateModalClose.addEventListener('click', closeWoLabTemplateModal);
+woLabTemplateCancelBtn.addEventListener('click', closeWoLabTemplateModal);
+woLabTemplateModal.addEventListener('click', e => { if (e.target === woLabTemplateModal) closeWoLabTemplateModal(); });
+woLabTemplateCountry.addEventListener('change', updateWoLabTemplateHint);
+woLabTemplateType.addEventListener('change', updateWoLabTemplateHint);
+
+async function confirmWoLabTemplateExport() {
+  const country = woLabTemplateCountry.value;
+  const type = woLabTemplateType.value;
+  const orders = workOrders.filter(wo => selectedWorkOrderIds.has(wo.id));
+  if (!orders.length) { alert('Ni izbranih nalogov.'); return; }
+
+  // One row per GERK, not per order/segment (the real templates list each
+  // field once) — deduped by code, keeping the first one seen. workOrders
+  // is already newest-first (loadWorkOrders orders by ustvarjen desc), so
+  // that's the most recently created order's version of that GERK.
+  const seen = new Set();
+  const rows = [];
+  for (const wo of orders) {
+    for (const g of (wo.delovni_nalogi_gerki || [])) {
+      if (!g.gerk_code || seen.has(g.gerk_code)) continue;
+      seen.add(g.gerk_code);
+      const segments = g.delovni_nalogi_vzorci || [];
+      const ha = g.kolicina_ha != null ? Number(g.kolicina_ha) : segments.reduce((sum, s) => sum + (Number(s.area_ha) || 0), 0);
+      rows.push([g.gerk_code, ha || '', g.fields?.name || '']);
+    }
+  }
+  if (!rows.length) { alert('Izbrani nalogi nimajo GERK-ov za to državo.'); return; }
+
+  woLabTemplateConfirmBtn.disabled = true;
+  try {
+    const header = WO_LAB_TEMPLATE_COLUMNS[country][type];
+    const XLSX = await loadSheetJs();
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([header, ...rows]);
+    ws['!cols'] = header.map((_, i) => ({ wch: i === 0 ? 14 : i === 2 ? 22 : 16 }));
+    XLSX.utils.book_append_sheet(wb, ws, 'TABELA KULTURE');
+    const typeLabel = type === 'polje' ? 'polja' : 'trajni_nasad';
+    XLSX.writeFile(wb, `tabela_kulture_${country.toLowerCase()}_${typeLabel}_${todayISO()}.xlsx`);
+    closeWoLabTemplateModal();
+  } catch (err) {
+    alert('Napaka pri izvozu: ' + (err.message || err));
+  } finally {
+    woLabTemplateConfirmBtn.disabled = false;
+  }
+}
+woLabTemplateConfirmBtn.addEventListener('click', confirmWoLabTemplateExport);
 
 function updateWoSearchClearBtn() {
   woSearchClearBtn.hidden = !woSearchStranka.value;
@@ -7019,7 +7230,7 @@ function updateNewImportZonesGlobinaVisibility() {
 function renderNewKmlImportFiles() {
   woNewImportZonesFiles.innerHTML = pendingNewKmlImports.map((imp, i) => `
     <div class="wlg-import-zones-file-row">
-      <span class="wlg-import-zones-filename">${escHtml(imp.file.name)} (${imp.segments.length} ${imp.segments.length === 1 ? 'cona' : 'cone'})</span>
+      <span class="wlg-import-zones-filename">${imp.file ? escHtml(imp.file.name) : `OneSoil${imp.productivity?.length ? ' (+ VRA)' : ''}`} (${imp.segments.length} ${imp.segments.length === 1 ? 'cona' : 'cone'})</span>
       <input type="text" class="sample-field-input wlg-import-zones-file-gerk" data-index="${i}" placeholder="GERK" list="woNewImportZonesGerkList" autocomplete="off" value="${escHtml(imp.gerkCode)}">
       ${pendingNewKmlImports.length > 1 ? `<button type="button" class="btn btn-icon wlg-import-zones-file-remove" data-index="${i}" aria-label="Odstrani datoteko" title="Odstrani datoteko">✕</button>` : ''}
     </div>`).join('');
@@ -7073,6 +7284,42 @@ function cancelNewKmlImport() {
   woNewImportZonesForm.hidden = true;
 }
 
+// Same as onOneSoilImportClick (detail view), for the create-new-work-order
+// wizard's own duplicate form/state (pendingNewKmlImports). No field_id
+// available here (the `fields` array has no id, just code/name/area), so
+// this always does a fresh OneSoil lookup — no cache benefit, still works.
+async function onNewOneSoilImportClick() {
+  const gerkCode = (prompt('Koda GERK-a za uvoz iz OneSoila:') || '').trim();
+  if (!gerkCode) return;
+
+  woNewImportZonesError.hidden = true;
+  woNewOneSoilImportBtn.disabled = true;
+  woNewOneSoilImportBtn.textContent = 'Iščem v OneSoilu…';
+  try {
+    const { data, error } = await supabase.functions.invoke('onesoil-fetch-segmentation', {
+      body: { gerk_code: gerkCode, field_id: null },
+    });
+    if (error) throw error;
+    if (data?.error) throw new Error(data.error);
+    if (!data?.segments?.length) throw new Error('OneSoil ni vrnil con.');
+
+    pendingNewKmlImports = [{ file: null, segments: data.segments, gerkCode, productivity: data.productivity || [] }];
+    woNewImportZonesGerkList.innerHTML = getFormGerks(woGerksListEl)
+      .map(g => `<option value="${escHtml(g.code)}">`).join('');
+    renderNewKmlImportFiles();
+    woNewImportZonesType.value = 'vzorčenje';
+    woNewImportZonesGlobina.value = '';
+    updateNewImportZonesGlobinaVisibility();
+    woNewImportZonesDate.value = todayISO();
+    woNewImportZonesForm.hidden = false;
+  } catch (e) {
+    showNewKmlImportError(`OneSoil: ${e.message || e}`);
+  } finally {
+    woNewOneSoilImportBtn.disabled = false;
+    woNewOneSoilImportBtn.textContent = 'Uvozi iz OneSoil';
+  }
+}
+
 async function confirmNewKmlImport(btn) {
   if (!pendingNewKmlImports.length) return;
 
@@ -7102,6 +7349,13 @@ async function confirmNewKmlImport(btn) {
         });
         if (error) throw error;
 
+        if (imp.productivity?.length) {
+          const { data: prodData, error: prodError } = await supabase.functions.invoke('onesoil-save-productivity', {
+            body: { segmentation_id: segmentationId, productivity: imp.productivity },
+          });
+          if (prodError || prodData?.error) console.warn('OneSoil productivity save failed for', gerkCode, prodError || prodData?.error);
+        }
+
         // Same Ha priority as the detail-view import — KML geometry first,
         // fields registry only as a fallback when the import has no area.
         const { data: segRows } = await supabase.from('gerk_segment').select('label, area_ha').eq('segmentation_id', segmentationId);
@@ -7128,6 +7382,7 @@ async function confirmNewKmlImport(btn) {
 
 woNewImportZonesPickBtn.addEventListener('click', () => woNewKmlInput.click());
 woNewKmlInput.addEventListener('change', () => onNewKmlFileSelected(woNewKmlInput));
+woNewOneSoilImportBtn.addEventListener('click', onNewOneSoilImportClick);
 woNewImportZonesType.addEventListener('change', updateNewImportZonesGlobinaVisibility);
 woNewImportZonesCancelBtn.addEventListener('click', cancelNewKmlImport);
 woNewImportZonesConfirmBtn.addEventListener('click', () => confirmNewKmlImport(woNewImportZonesConfirmBtn));
@@ -7605,6 +7860,11 @@ async function openWorkOrderModal() {
   woNewImportZonesForm.hidden = true;
   woNewImportZonesError.hidden = true;
   woNewImportZonesFiles.innerHTML = '';
+  // Unlike the rest of this KML-import block (open to every operator),
+  // the OneSoil-direct import calls an external paid API with a stored
+  // token — kept admin-only, same restriction as its detail-view twin
+  // (woImportZonesWrap.hidden = !isAdmin).
+  woNewOneSoilImportBtn.hidden = !isAdminView();
 
   if (!customers.length) await loadCustomers();
   if (!operatorsList.length) await loadOperatorsList();
