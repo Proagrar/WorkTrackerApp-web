@@ -512,7 +512,7 @@
               <div id="sledSegStatusFilterMenu" class="wo-status-filter-menu" hidden>
                 <div class="wo-gerk-checklist">
                   <label class="wo-gerk-check-item"><input type="checkbox" class="sled-seg-status-filter-cb" value="Plan"><span class="wo-gerk-check-code">Plan</span></label>
-                  <label class="wo-gerk-check-item"><input type="checkbox" class="sled-seg-status-filter-cb" value="V delu"><span class="wo-gerk-check-code">V delu</span></label>
+                  <label class="wo-gerk-check-item"><input type="checkbox" class="sled-seg-status-filter-cb" value="V delu" checked><span class="wo-gerk-check-code">V delu</span></label>
                   <label class="wo-gerk-check-item"><input type="checkbox" class="sled-seg-status-filter-cb" value="Izvedeno" checked><span class="wo-gerk-check-code">Izvedeno</span></label>
                   <label class="wo-gerk-check-item"><input type="checkbox" class="sled-seg-status-filter-cb" value="Paket v pripravi" checked><span class="wo-gerk-check-code">Paket v pripravi</span></label>
                   <label class="wo-gerk-check-item"><input type="checkbox" class="sled-seg-status-filter-cb" value="Poslani"><span class="wo-gerk-check-code">Poslani</span></label>
@@ -1027,6 +1027,7 @@
                 <input type="file" accept=".kml" multiple class="wlg-kml-input" id="woKmlInput" hidden>
                 <button type="button" class="btn btn-secondary btn-sm" id="woImportZonesPickBtn">Uvozi cone (KML)</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="woOneSoilImportBtn" title="Poišče cone in VRA podatke neposredno v OneSoilu, brez ročnega izvoza KML-ja">Uvozi iz OneSoil</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="woOneSoilExportBtn" title="Izvozi meje vseh GERKOV tega naloga v KML, za ročni uvoz in segmentacijo v OneSoil">Export v OneSoil</button>
                 <div class="wlg-import-zones-form" id="woImportZonesForm" hidden>
                   <div class="wlg-import-zones-files" id="woImportZonesFiles"></div>
                   <datalist id="woImportZonesGerkList"></datalist>
@@ -1317,6 +1318,17 @@
         <button type="button" id="declDeleteCustomerBtn" class="btn btn-secondary btn-block">🗑 Izbriši stranko</button>
         <button type="button" id="declRestoreCustomerBtn" class="btn btn-secondary btn-block" hidden>↺ Obnovi stranko</button>
 
+        <!-- Which "Tabela kulture" column set the link's form uses — same
+             manual choice as the admin's own Tabela kulture Excel export
+             (WO_LAB_TEMPLATE_COLUMNS), since we don't have a reliable
+             per-field polje/trajni-nasad flag to pick it automatically. -->
+        <div class="field">
+          <label class="field-label" for="declFieldType">Vrsta kulture (vpliva na stolpce v povezavi)</label>
+          <select class="field-input field-select" id="declFieldType">
+            <option value="polje">Polje (njive)</option>
+            <option value="trajni_nasad">Trajni nasad (vinograd, sadovnjak)</option>
+          </select>
+        </div>
         <button type="button" id="declGenerateBtn" class="btn btn-secondary btn-block">Ustvari povezavo</button>
         <div id="declLinkResult" hidden></div>
 

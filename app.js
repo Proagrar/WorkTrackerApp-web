@@ -2,7 +2,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 
 // Bump alongside sw.js's CACHE constant on every push to GitHub.
-const APP_VERSION = 'v4.188';
+const APP_VERSION = 'v4.197';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 document.getElementById('appVersion').textContent = APP_VERSION;
@@ -108,6 +108,7 @@ const woImportZonesWrap = document.getElementById('woImportZonesWrap');
 const woKmlInput = document.getElementById('woKmlInput');
 const woImportZonesPickBtn = document.getElementById('woImportZonesPickBtn');
 const woOneSoilImportBtn = document.getElementById('woOneSoilImportBtn');
+const woOneSoilExportBtn = document.getElementById('woOneSoilExportBtn');
 const woLabTemplateModal = document.getElementById('woLabTemplateModal');
 const woLabTemplateModalClose = document.getElementById('woLabTemplateModalClose');
 const woLabTemplateCountry = document.getElementById('woLabTemplateCountry');
@@ -268,6 +269,7 @@ let declShowDeletedActive = false;
 const declDeleteCustomerBtn  = document.getElementById('declDeleteCustomerBtn');
 const declRestoreCustomerBtn = document.getElementById('declRestoreCustomerBtn');
 const declGenerateBtn        = document.getElementById('declGenerateBtn');
+const declFieldType          = document.getElementById('declFieldType');
 const declLinkResult         = document.getElementById('declLinkResult');
 const declLinksList          = document.getElementById('declLinksList');
 const declTableWrap          = document.getElementById('declTableWrap');
@@ -2663,6 +2665,41 @@ async function showWoDetailMap(workOrder) {
   updateGerkMapLinksFromShapes();
   updateMapCompletedVisibility();
   woDetailMap.classList.toggle('wo-map-labels-hidden', map.getZoom() < WO_MAP_LABEL_MIN_ZOOM);
+
+  // A GERK with neither an official boundary nor an imported zone is
+  // either genuinely absent from the registry archive, or just added
+  // today and not yet picked up by the 06:00 refresh job — try an
+  // on-demand lookup (gerk-lookup-on-demand) rather than making the
+  // admin wait until tomorrow. SI only (see that function); best-effort,
+  // fire-and-forget from the caller's point of view, one retry per code
+  // per page session so a genuinely-missing GERK doesn't get re-queried
+  // on every map reload.
+  const workOrderDrzava = /hrva|croat/i.test(workOrder.customers?.country || '') ? 'HR' : 'SI';
+  if (isAdminView() && workOrderDrzava === 'SI') triggerOnDemandGerkLookup(workOrder, gerkCodes);
+}
+
+const gerkOnDemandTried = new Set();
+async function triggerOnDemandGerkLookup(workOrder, gerkCodes) {
+  const missing = [];
+  for (const full of gerkCodes) {
+    const entry = woMapLayersByCode.get(full);
+    if (entry?.shapes?.length || entry?.zoneLayers?.length) continue;
+    for (const sub of full.split('+').map(s => s.trim())) {
+      if (!/^[0-9]+$/.test(sub) || gerkOnDemandTried.has(sub)) continue;
+      missing.push(sub);
+    }
+  }
+  if (!missing.length) return;
+  missing.forEach(c => gerkOnDemandTried.add(c));
+  let anyFound = false;
+  for (const code of missing) {
+    try {
+      const { data, error } = await supabase.functions.invoke('gerk-lookup-on-demand', { body: { gerk_code: code, drzava: 'SI' } });
+      if (!error && data?.found) anyFound = true;
+      else if (error) console.warn('gerk-lookup-on-demand', code, error);
+    } catch (e) { console.warn('gerk-lookup-on-demand', code, e); }
+  }
+  if (anyFound && currentDetailWorkOrder?.id === workOrder.id) await showWoDetailMap(workOrder);
 }
 
 // "Skrij izvedene" (Matej, 2026-11-13) — removes a completed GERK's shapes/
@@ -3543,9 +3580,6 @@ const WLG_SEL_ICON_TRASH = `<svg width="16" height="16" viewBox="0 0 20 20" fill
 const WLG_SEL_ICON_DOWNLOAD = `<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3v9m0 0-3.5-3.5M10 12l3.5-3.5M4 14v1.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const WLG_SEL_ICON_ZIP = `<svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M10 4v2m0 2v2m0 2v2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`;
 
-// KML export (exportSelectedGerksToKml) intentionally not wired into this
-// bar for now — not needed currently, kept in code (not deleted) in case
-// it's wanted back.
 const GERK_SELECTION_ACTIONS = [
   { id: 'export',     label: 'Izvozi',      tooltip: 'Izvozi izbrane GERKE v Excel',                 icon: WLG_SEL_ICON_DOWNLOAD, variant: 'default', onClick: exportSelectedGerksToExcel },
   { id: 'export-shp', label: 'ZIP',          tooltip: 'Izvozi meje izbranih GERKOV (shapefile/NextFarm) — cona vzorčenja, če obstaja, sicer uradna meja GERK-a', icon: WLG_SEL_ICON_ZIP, variant: 'default', onClick: exportSelectedGerksToShapefile },
@@ -3706,13 +3740,16 @@ function layerGeometry(layer) {
   return gj;
 }
 
-// Exports whatever geometry is already drawn on the map for each
-// selected GERK — its official boundary shape when it has one,
+// Exports whatever geometry is already drawn on the map for every GERK
+// on this work order — its official boundary shape when it has one,
 // otherwise its imported KML zones (a text-named GERK with no
 // registry polygon has only those). A GERK with neither is skipped
 // and called out in the result message rather than silently dropped.
-function exportSelectedGerksToKml(btn) {
-  const codes = [...selectedGerkCodes];
+// Button lives on the order's own modal (next to "Uvozi iz OneSoil"),
+// not behind the GERK multi-select action bar — no need to pick GERKs
+// first, since in practice this is run on the whole order at once.
+function exportOrderGerksToKml() {
+  const codes = [...new Set((currentDetailWorkOrder?.delovni_nalogi_gerki || []).map(g => g.gerk_code))];
   if (!codes.length) return;
 
   const features = [];
@@ -4801,6 +4838,7 @@ function updateImportZonesGlobinaVisibility() {
 woImportZonesPickBtn.addEventListener('click', () => woKmlInput.click());
 woKmlInput.addEventListener('change', () => onKmlFileSelected(woKmlInput));
 woOneSoilImportBtn.addEventListener('click', onOneSoilImportClick);
+woOneSoilExportBtn.addEventListener('click', () => exportOrderGerksToKml());
 woImportZonesType.addEventListener('change', updateImportZonesGlobinaVisibility);
 woImportZonesCancelBtn.addEventListener('click', cancelKmlImport);
 woImportZonesConfirmBtn.addEventListener('click', () => confirmKmlImport(woImportZonesConfirmBtn));
@@ -7644,6 +7682,7 @@ declGenerateBtn.addEventListener('click', async () => {
   const { data: token, error } = await supabase.rpc('create_field_declaration_link', {
     p_customer_id: declCustomerId,
     p_year: year,
+    p_field_type: declFieldType.value,
   });
   declGenerateBtn.disabled = false;
 
@@ -7720,7 +7759,7 @@ function renderDeclLinks(links) {
     return `
       <div class="decl-link-row">
         <div class="decl-link-meta">
-          <strong>${l.year}</strong> · ${l.lang.toUpperCase()}
+          <strong>${l.year}</strong> · ${l.lang.toUpperCase()} · ${l.field_type === 'trajni_nasad' ? 'Trajni nasad' : 'Polje'}
           ${expired ? '<span class="wo-status-badge wo-status--plan">Poteklo</span>' : ''}
           <div class="decl-link-sub">
             Ustvarjeno: ${created}${lastUsed ? ' · Zadnja uporaba: ' + lastUsed : ' · še ni uporabljeno'}
